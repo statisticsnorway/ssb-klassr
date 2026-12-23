@@ -41,4 +41,24 @@ test_that("is_combined correctly identifies combined nodes", {
     node = klass_node(graph, "4227", "2020-01-01"),
     compare_node = klass_node(graph, "1036", "1840-01-01")
   ))
+
+  # Reversed future edges in a dated graph do not count as combinations
+  data("klass_131_2020_graph")
+
+  expect_false(is_combined(
+    graph = klass_131_2020_graph,
+    node = klass_node(klass_131_2020_graph, "3004", "2020-01-01"),
+    compare_node = klass_node(klass_131_2020_graph, "0106", "2018-01-01")
+  ))
+
+  # Character vertex names resolve by name rather than integer coercion
+  g_named <- igraph::make_graph(
+    edges = c("10", "20", "30", "20"),
+    directed = TRUE
+  )
+  igraph::V(g_named)$validFrom <- as.Date(
+    c("2018-01-01", "2020-01-01", "2018-01-01")
+  )
+  expect_true(is_combined(g_named, node = "20", compare_node = "10"))
+  expect_false(is_combined(g_named, node = "10"))
 })

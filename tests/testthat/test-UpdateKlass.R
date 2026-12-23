@@ -177,3 +177,120 @@ test_that("update_klass oppdaterer koder som har hatt navneendringer", {
     ignore_attr = TRUE
   )
 })
+
+test_that("update_klass(combine = FALSE) ignores future changes", {
+  # Real graph fixture with future 2024 changes after the 2020 target date
+  data("klass_131_2020_graph")
+
+  expect_equal(
+    update_klass(
+      codes = "0106",
+      dates = "2018-01-01",
+      graph = klass_131_2020_graph,
+      combine = FALSE
+    ),
+    "3004",
+    ignore_attr = TRUE
+  )
+
+  # Back-dating a 1-to-1 change is not poisoned by earlier incoming edges
+  expect_equal(
+    update_klass(
+      codes = "3107",
+      dates = "2024-01-01",
+      graph = klass_131_2020_graph,
+      combine = FALSE
+    ),
+    "3004",
+    ignore_attr = TRUE
+  )
+
+  # Back-dating across a future split still requires combine = TRUE
+  expect_true(is.na(
+    update_klass(
+      codes = "1508",
+      dates = "2024-01-01",
+      graph = klass_131_2020_graph,
+      combine = FALSE
+    )
+  ))
+  expect_equal(
+    update_klass(
+      codes = "1508",
+      dates = "2024-01-01",
+      graph = klass_131_2020_graph,
+      combine = TRUE
+    ),
+    "1507",
+    ignore_attr = TRUE
+  )
+
+  # Minimal graph with a future name change after the target date (Lyngen)
+  name_change_graph <- igraph::make_graph(
+    edges = c("1", "2", "3", "2"),
+    directed = TRUE
+  )
+  igraph::V(name_change_graph)$name <- c("1", "2", "3")
+  igraph::V(name_change_graph)$code <- c("5424", "5536", "5536")
+  igraph::V(name_change_graph)$label <- c(
+    "Lyngen",
+    "Lyngen",
+    "Lyngen - Ivgu - Yykeä"
+  )
+  igraph::V(name_change_graph)$variant <- c(1L, 1L, 2L)
+  igraph::V(name_change_graph)$validFrom <- as.Date(
+    c("2020-01-01", "2024-01-01", "2026-01-01")
+  )
+  igraph::V(name_change_graph)$validTo <- as.Date(
+    c("2024-01-01", "2026-01-01", NA)
+  )
+  igraph::E(name_change_graph)$changeOccurred <- as.Date(
+    c("2024-01-01", "2026-01-01")
+  )
+
+  expect_equal(
+    update_klass(
+      codes = "5424",
+      dates = "2022-01-01",
+      graph = name_change_graph,
+      combine = FALSE
+    ),
+    "5536",
+    ignore_attr = TRUE
+  )
+
+  # Minimal graph with a future combination after the target date (Trondheim)
+  future_comb_graph <- igraph::make_graph(
+    edges = c("1", "2", "3", "2", "3", "4"),
+    directed = TRUE
+  )
+  igraph::V(future_comb_graph)$name <- c("1", "2", "3", "4")
+  igraph::V(future_comb_graph)$code <- c("1601", "5001", "5001", "5030")
+  igraph::V(future_comb_graph)$label <- c(
+    "Trondheim",
+    "Trondheim",
+    "Trondheim",
+    "Klæbu"
+  )
+  igraph::V(future_comb_graph)$variant <- c(1L, 1L, 2L, 1L)
+  igraph::V(future_comb_graph)$validFrom <- as.Date(
+    c("1964-01-01", "2018-01-01", "2020-01-01", "2018-01-01")
+  )
+  igraph::V(future_comb_graph)$validTo <- as.Date(
+    c("2018-01-01", "2020-01-01", NA, "2020-01-01")
+  )
+  igraph::E(future_comb_graph)$changeOccurred <- as.Date(
+    c("2018-01-01", "2020-01-01", "2020-01-01")
+  )
+
+  expect_equal(
+    update_klass(
+      codes = "1601",
+      dates = "2017-01-01",
+      graph = future_comb_graph,
+      combine = FALSE
+    ),
+    "5001",
+    ignore_attr = TRUE
+  )
+})

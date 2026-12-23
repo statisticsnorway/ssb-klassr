@@ -91,6 +91,71 @@ is_split <- function(graph, node) {
   length(unique(end_nodes)) > 1
 }
 
+# Resolve an igraph.vs, character vertex name, or numeric vertex index to its
+# integer vertex index in `graph` before edge filtering.
+resolve_vertex_idx <- function(graph, vertex) {
+  if (is.null(vertex) || length(vertex) == 0) {
+    return(integer(0))
+  }
+
+  as.integer(igraph::V(graph)[vertex])
+}
+
+# Restrict edges to a single temporal direction ("forward": validFrom increases
+# along edges; "backward": validFrom decreases along reversed future edges) so
+# incoming-edge traversal in `is_combined()` does not mix past and future
+# changes at the target date.
+filter_direction_edges <- function(graph,
+                                   direction = c("forward", "backward")) {
+  direction <- match.arg(direction)
+  valid_from <- igraph::V(graph)$validFrom
+  if (igraph::ecount(graph) == 0 || is.null(valid_from)) {
+    return(graph)
+  }
+
+  edge_ends <- igraph::ends(graph, igraph::E(graph), names = FALSE)
+  from_valid_from <- valid_from[edge_ends[, 1]]
+  to_valid_from <- valid_from[edge_ends[, 2]]
+
+  edges_to_remove <- if (direction == "forward") {
+    which(from_valid_from >= to_valid_from)
+  } else {
+    which(from_valid_from <= to_valid_from)
+  }
+
+  if (length(edges_to_remove) > 0) {
+    graph <- igraph::delete_edges(graph, edges_to_remove)
+  }
+
+  return(graph)
+}
+
+# Evaluate `is_combined()` on a graph whose edges are already restricted to a
+# single temporal direction.
+is_combined_directional <- function(graph, node, compare_node = NULL) {
+  bfs_result <- igraph::bfs(
+    graph = graph,
+    root = node,
+    mode = "in",
+    unreachable = FALSE
+  )
+
+  start_nodes <- bfs_result$order[vapply(bfs_result$order,
+    count_neighbors,
+    graph = graph,
+    mode = "in",
+    FUN.VALUE = integer(1)
+  ) == 0]
+
+  if (is.null(compare_node)) {
+    length(unique(start_nodes)) > 1
+  } else {
+    paths <- igraph::all_simple_paths(graph, node, start_nodes, mode = "in")
+
+    return(!all(vapply(paths, function(path) compare_node %in% path, logical(1))))
+  }
+}
+
 #' Given a graph and a node, determine if the node is a result of combinations
 #' of multiple codes.
 #'
@@ -117,27 +182,33 @@ is_split <- function(graph, node) {
 #' @keywords internal
 #'
 is_combined <- function(graph, node, compare_node = NULL) {
-  bfs_result <- igraph::bfs(
-    graph = graph,
-    root = node,
-    mode = "in",
-    unreachable = FALSE
-  )
-
-  start_nodes <- bfs_result$order[vapply(bfs_result$order,
-    count_neighbors,
-    graph = graph,
-    mode = "in",
-    FUN.VALUE = integer(1)
-  ) == 0]
-
-  if (is.null(compare_node)) {
-    length(unique(start_nodes)) > 1
+  node_idx <- resolve_vertex_idx(graph, node)
+  compare_idx <- if (is.null(compare_node)) {
+    NULL
   } else {
-    paths <- igraph::all_simple_paths(graph, node, start_nodes, mode = "in")
-
-    return(!all(vapply(paths, function(path) compare_node %in% path, logical(1))))
+    resolve_vertex_idx(graph, compare_node)
   }
+  valid_from <- igraph::V(graph)$validFrom
+
+  direction <- if (!is.null(compare_idx) &&
+    !is.null(valid_from) &&
+    length(node_idx) == 1 &&
+    length(compare_idx) == 1 &&
+    !is.na(valid_from[node_idx]) &&
+    !is.na(valid_from[compare_idx]) &&
+    valid_from[node_idx] < valid_from[compare_idx]) {
+    "backward"
+  } else {
+    "forward"
+  }
+
+  graph <- filter_direction_edges(graph, direction)
+  node <- igraph::V(graph)[node_idx]
+  if (!is.null(compare_idx)) {
+    compare_node <- igraph::V(graph)[compare_idx]
+  }
+
+  is_combined_directional(graph, node, compare_node)
 }
 
 #' Given a node and a graph, find the node at the end of a sequence of changes.
@@ -189,13 +260,32 @@ update_klass_node <- function(graph, node) {
   igraph::vertex_attr(graph, "split", visited$name) <-
     unname(vapply(visited, is_split, graph = graph, FUN.VALUE = logical(1)))
 
-  igraph::vertex_attr(graph, "combined", visited$name) <-
-    unname(vapply(visited,
-      is_combined,
-      graph = graph,
-      compare_node = node,
-      FUN.VALUE = logical(1)
-    ))
+  if (length(visited) <= 1) {
+    igraph::vertex_attr(graph, "combined", visited$name) <-
+      rep(FALSE, length(visited))
+  } else {
+    direction <- if (length(node) == 1 &&
+      !is.null(visited$validFrom) &&
+      !is.null(node$validFrom) &&
+      !is.na(node$validFrom) &&
+      any(visited$validFrom < node$validFrom, na.rm = TRUE)) {
+      "backward"
+    } else {
+      "forward"
+    }
+
+    directional_graph <- filter_direction_edges(graph, direction)
+    visited_directional <- igraph::V(directional_graph)[as.integer(visited)]
+    node_directional <- igraph::V(directional_graph)[as.integer(node)]
+
+    igraph::vertex_attr(graph, "combined", visited$name) <-
+      unname(vapply(visited_directional,
+        is_combined_directional,
+        graph = directional_graph,
+        compare_node = node_directional,
+        FUN.VALUE = logical(1)
+      ))
+  }
 
   igraph::vertex_attr(graph, "nextNodes", visited$name) <-
     lapply(visited, igraph::neighbors, graph = graph, mode = "out")
